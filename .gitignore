@@ -1,0 +1,15 @@
+*
+!/.gitignore
+!/README.md
+!/SKILL.md
+!/requirements.txt
+!/安全录入 API Key.command
+!/scripts/
+!/scripts/flow.py
+!/scripts/provider.py
+!/scripts/reports.py
+!/scripts/run
+!/agents/
+!/agents/openai.yaml
+!/tests/
+!/tests/test_flow.py

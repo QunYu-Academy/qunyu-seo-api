@@ -1,0 +1,4 @@
+interface:
+  display_name: "群鱼 SEO · API 四文件夹"
+  short_description: "从一个初始词开始，逐步确认拓词、同行筛选和采集，核对每步额度"
+  default_prompt: "使用 $qunyu-seo-api 从一个初始词生成四个 SEO 文件夹，每一步先确认并核对额度。"

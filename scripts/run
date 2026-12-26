@@ -1,0 +1,12 @@
+#!/bin/bash
+set -eu
+cd_path="$(cd "$(dirname "$0")" && pwd)"
+py="$HOME/.local/share/qunyu-seo-api/venv/bin/python"
+if [[ ! -x "$py" ]]; then
+  py="$HOME/.local/share/semrush-key-connector/.venv/bin/python"
+  if [[ ! -x "$py" ]]; then
+    echo '需要本地 Python 运行环境，请按 README.md 的准备步骤操作。' >&2
+    exit 1
+  fi
+fi
+exec "$py" -B "$cd_path/flow.py" "$@"
