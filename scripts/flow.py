@@ -144,6 +144,30 @@ def reconcile_interruption(s):
         s["hold"] = "上次在写入回执后中断。禁止重复提交，请核对已完成请求。"
 
 
+def quote(s, maximum):
+    left, budget = balance(s), s["budget"] - spent(s)
+
+    def after(before):
+        if before is None:
+            return "未知"
+        return before - maximum if before >= maximum else f"缺 {maximum - before:,}"
+
+    def fmt(value):
+        return f"{value:,}" if type(value) is int else value
+
+    account_after, budget_after = after(left), after(budget)
+    return {
+        "本步最多消耗": maximum,
+        "按上限执行后账户余额": account_after,
+        "按上限执行后任务预算": budget_after,
+        "选择后提示": (
+            f"第 {s['step']} 步最多消耗 {maximum:,} 单位，尚未扣费。"
+            f"按上限估算，账户余额 {fmt(left)} → {fmt(account_after)}，"
+            f"任务预算 {budget:,} → {fmt(budget_after)}。"
+        ),
+    }
+
+
 def summary(s):
     i = s["step"]
     plan = s.get("plan")
@@ -168,7 +192,15 @@ def summary(s):
         if s["bills"]
         else ("用户提供的基准 " + s["started"] if left is not None else "尚无回执")
     )
+    estimate = {}
+    if not s.get("pending") and not s.get("hold"):
+        if plan:
+            estimate = quote(s, plan["max"])
+        elif "over_limit" in s:
+            estimate = quote(s, s["over_limit"])
+            msg = f"第 {i} 步 · {NAMES[i]} · 额度不足，请调整选择或暂停"
     return {
+        **estimate,
         "状态": msg,
         "对应扣费步骤": last,
         "本步实扣": f"{fee} 已知，另有待核" if s.get("pending") else fee,
@@ -195,9 +227,15 @@ def show(s, root):
 
 def prepare(s, config):
     check(not s.get("pending") and not s.get("hold"), "存在未结清步骤。")
+    s["plan"] = None
+    s.pop("over_limit", None)
     work = jobs(s, config)
     maximum = sum(map(cost, work))
-    checklimit(s, maximum)
+    try:
+        checklimit(s, maximum)
+    except Stop:
+        s["over_limit"] = maximum
+        raise
     s["plan"] = {
         "number": s["step"],
         "input": config,
@@ -351,14 +389,18 @@ def main():
 
         try:
             if args.action == "plan":
-                if s.get("plan") and not s.get("pending") and not s.get("hold"):
-                    s["plan"] = None
-                    save()
-                prepare(s, read(args.file))
+                check(not s.get("pending") and not s.get("hold"), "请先核账。")
+                s["plan"] = None
+                s.pop("over_limit", None)
                 save()
+                try:
+                    prepare(s, read(args.file))
+                finally:
+                    save()
             elif args.action == "cancel":
                 check(not s.get("pending") and not s.get("hold"), "请先核账。")
                 s["plan"] = None
+                s.pop("over_limit", None)
                 save()
             elif args.action == "approve":
                 try:

@@ -168,6 +168,13 @@ class TestFlow(unittest.TestCase):
             before = self.api.paid
             flow.prepare(s, config)
             self.assertEqual(before, self.api.paid)
+            estimate = flow.summary(s)
+            maximum = [100, 0, 60, 40, 100, 30, 20, 0][i - 1]
+            self.assertEqual(estimate["本步最多消耗"], maximum)
+            self.assertEqual(estimate["按上限执行后账户余额"], self.api.left - maximum)
+            self.assertEqual(
+                estimate["按上限执行后任务预算"], 1000 - flow.spent(s) - maximum
+            )
             with self.assertRaises(provider.Stop):
                 self.approve("wrong")
             ticket = s["plan"]["ticket"]
@@ -191,6 +198,50 @@ class TestFlow(unittest.TestCase):
         for p in self.path.rglob("*"):
             if p.is_file():
                 self.assertNotIn(self.secret, p.read_text())
+
+    def test_every_selection_shows_projection(self):
+        s = self.s
+        flow.prepare(s, {"limit": 5})
+        first = flow.summary(s)
+        self.assertEqual(first["本步最多消耗"], 100)
+        self.assertEqual(first["按上限执行后账户余额"], 1900)
+        self.assertEqual(first["按上限执行后任务预算"], 900)
+        flow.prepare(s, {"limit": 2})
+        revised = flow.summary(s)
+        self.assertEqual(revised["按上限执行后账户余额"], 1960)
+        self.assertEqual(revised["按上限执行后任务预算"], 960)
+        reports.dashboard(s, self.path, revised)
+        self.assertIn(
+            revised["选择后提示"], (self.path / "进度与额度.html").read_text()
+        )
+        self.assertEqual(self.api.paid, 0)
+        self.approve(s["plan"]["ticket"])
+        self.assertNotIn("选择后提示", flow.summary(s))
+        flow.prepare(s, {"terms": ["widget parts"]})
+        free = flow.summary(s)
+        self.assertEqual(free["本步最多消耗"], 0)
+        self.assertEqual(free["按上限执行后账户余额"], 1980)
+        self.assertEqual(free["按上限执行后任务预算"], 980)
+
+    def test_estimates_without_balance_and_over_limit(self):
+        s = self.s
+        s["opening"] = None
+        flow.prepare(s, {"limit": 50})
+        self.assertEqual(flow.summary(s)["按上限执行后账户余额"], "未知")
+        self.assertEqual(flow.summary(s)["按上限执行后任务预算"], 0)
+        old = s["plan"]["ticket"]
+        s["opening"] = 900
+        with self.assertRaises(provider.Stop):
+            flow.prepare(s, {"limit": 55})
+        info = flow.summary(s)
+        self.assertEqual(info["本步最多消耗"], 1100)
+        self.assertEqual(info["按上限执行后账户余额"], "缺 200")
+        self.assertEqual(info["按上限执行后任务预算"], "缺 100")
+        with self.assertRaises(provider.Stop):
+            self.approve(old)
+        flow.prepare(s, {"limit": 10})
+        self.assertNotIn("over_limit", s)
+        self.assertEqual(self.api.paid, 0)
 
     def test_scope(self):
         s = self.s

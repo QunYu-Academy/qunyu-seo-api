@@ -278,10 +278,28 @@ def export(s, root):
 
 def dashboard(s, root, summary):
     esc = lambda v: html.escape(str(v))
+    labels = {
+        "余额": "最近已知账户余额",
+        "任务预算剩余": "任务预算剩余",
+        "累计实扣": "累计实扣",
+    }
+    if "选择后提示" in summary:
+        labels.update(
+            {
+                "本步最多消耗": "本步最多消耗",
+                "按上限执行后账户余额": "预计账户余额",
+                "按上限执行后任务预算": "预计任务预算",
+            }
+        )
+    elif summary["对应扣费步骤"]:
+        labels["本步实扣"] = f'第 {summary["对应扣费步骤"]} 步实扣'
     cards = "".join(
-        "<div>" + esc(k) + "<b>" + esc(v) + "</b></div>"
-        for k, v in summary.items()
-        if k in ["本步实扣", "累计实扣", "余额", "任务预算剩余", "待确认上限"]
+        "<div>"
+        + esc(label)
+        + "<b>"
+        + esc(f"{summary[k]:,}" if type(summary[k]) is int else summary[k])
+        + "</b></div>"
+        for k, label in labels.items()
     )
     details = ""
     for i, step in enumerate(s["steps"] + ([s["plan"]] if s.get("plan") else []), 1):
@@ -327,7 +345,7 @@ def dashboard(s, root, summary):
             + "</details>"
         )
     (root / "进度与额度.html").write_text(
-        """<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="UserFacing" content="true"><meta name="viewport" content="width=device-width,initial-scale=1"><title>群鱼 SEO · 进度与额度</title><style>body{margin:36px auto;padding:0 16px;max-width:920px;font:15px/1.7 system-ui;color:#16283f;background:#f5f7fa}section{display:flex;flex-wrap:wrap;gap:10px}section div,details{background:white;border:1px solid #dbe3ef;padding:14px;border-radius:12px;flex:1;min-width:118px}b{display:block;font-size:22px;color:#145bad}summary{cursor:pointer;font-weight:600}details{margin:10px 0}pre{white-space:pre-wrap;overflow-wrap:anywhere}.scroll{overflow:auto}table{width:100%;white-space:nowrap;text-align:left}td,th{border-bottom:1px solid #edf1f5;padding:6px}small{color:#455d74}</style><h1>群鱼 SEO · """
+        """<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="UserFacing" content="true"><meta name="viewport" content="width=device-width,initial-scale=1"><title>群鱼 SEO · 进度与额度</title><style>body{margin:36px auto;padding:0 16px;max-width:920px;font:15px/1.7 system-ui;color:#16283f;background:#f5f7fa}section{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}@media(max-width:620px){section{grid-template-columns:repeat(2,minmax(0,1fr))}body{margin:16px auto}}section div,details{background:white;border:1px solid #dbe3ef;padding:14px;border-radius:12px;min-width:0;overflow-wrap:anywhere}b{display:block;font-size:22px;color:#145bad}summary{cursor:pointer;font-weight:600}details{margin:10px 0}pre{white-space:pre-wrap;overflow-wrap:anywhere}.scroll{overflow:auto}table{width:100%;white-space:nowrap;text-align:left}td,th{border-bottom:1px solid #edf1f5;padding:6px}small{color:#455d74}</style><h1>群鱼 SEO · """
         + esc(s["seed"])
         + " / "
         + esc(s["db"].upper())
@@ -337,7 +355,13 @@ def dashboard(s, root, summary):
         + esc(summary["状态"])
         + " · "
         + esc(summary["余额依据"])
-        + "</p><small>单位为 Semrush API units。点击展开每步参数与逐笔回执。仅供查看，请在对话中确认下一步。</small>"
+        + "</p>"
+        + (
+            "<p>" + esc(summary["选择后提示"]) + "</p>"
+            if "选择后提示" in summary
+            else ""
+        )
+        + "<small>单位为 Semrush API units。点击展开每步参数与逐笔回执。仅供查看，请在对话中确认下一步。</small>"
         + details
         + "</html>",
         encoding="utf8",
