@@ -6,7 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import patch, AsyncMock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-import flow, provider, reports
+import flow, provider, reports, b2b
 
 
 class Session:
@@ -148,6 +148,8 @@ class TestFlow(unittest.TestCase):
     def runstep(self, c):
         flow.prepare(self.s, c)
         self.approve(self.s["plan"]["ticket"])
+        while self.s.get("screen"):
+            b2b.resolve(self.s, self.s["screen"]["ticket"], "skip")
 
     def test_eight_confirmations(self):
         s = self.s
@@ -186,6 +188,13 @@ class TestFlow(unittest.TestCase):
                 flow.summary(s)["本步实扣"], [20, 0, 20, 10, 60, 10, 10, 0][i - 1]
             )
             reports.dashboard(s, self.path, flow.summary(s))
+            if i < 8:
+                self.assertEqual(s["screen"]["at"], i)
+                for stage in [7, 8] if i == 7 else [i]:
+                    self.assertEqual(s["screen"]["at"], stage)
+                    b2b.scan(s, s["screen"]["ticket"])
+                    reports.dashboard(s, self.path, flow.summary(s))
+                    b2b.resolve(s, s["screen"]["ticket"], "keep")
         self.assertEqual(flow.balance(s), 1870)
         self.assertEqual(flow.spent(s), 130)
         dest = self.path / "网站架构资料"
@@ -217,6 +226,7 @@ class TestFlow(unittest.TestCase):
         self.assertEqual(self.api.paid, 0)
         self.approve(s["plan"]["ticket"])
         self.assertNotIn("选择后提示", flow.summary(s))
+        b2b.resolve(s, s["screen"]["ticket"], "skip")
         flow.prepare(s, {"terms": ["widget parts"]})
         free = flow.summary(s)
         self.assertEqual(free["本步最多消耗"], 0)
@@ -242,6 +252,140 @@ class TestFlow(unittest.TestCase):
         flow.prepare(s, {"limit": 10})
         self.assertNotIn("over_limit", s)
         self.assertEqual(self.api.paid, 0)
+
+    def test_b2b_decisions(self):
+        for text, level in [
+            ("CNC jobs", b2b.REMOVE),
+            ("CNC stock price", b2b.REMOVE),
+            ("what is CNC", b2b.REVIEW),
+            ("cnc machining tolerances", b2b.KEEP),
+            ("aluminum stock", b2b.REVIEW),
+            ("custom CNC service", b2b.KEEP),
+        ]:
+            self.assertEqual(b2b.classify(b2b.WORD, text, {})[0], level)
+        rules = {
+            "protect": ["training equipment"],
+            "exclude": ["training", "machine for home"],
+        }
+        self.assertEqual(
+            b2b.classify(b2b.WORD, "training equipment supplier", rules)[0], b2b.KEEP
+        )
+        self.assertEqual(
+            b2b.classify(b2b.WORD, "cnc machine for home", rules)[0], b2b.REMOVE
+        )
+        self.assertEqual(b2b.classify(b2b.SITE, "www.youtube.com", {})[0], b2b.REVIEW)
+        self.assertEqual(
+            b2b.classify(b2b.PAGE, "https://factory.example/careers/jobs", {})[0],
+            b2b.REMOVE,
+        )
+
+    def test_b2b_single_confirmation(self):
+        s = self.s
+        flow.prepare(s, {"limit": 4})
+        self.approve(s["plan"]["ticket"])
+        s["bills"][0]["data"].extend(
+            [
+                [t, "10", "0", "0", "1", "0", "10"]
+                for t in ["widget jobs", "what is widget", "widget salary"]
+            ]
+        )
+        saved = json.dumps(s["bills"])
+        with self.assertRaises(provider.Stop):
+            flow.prepare(s, {"terms": ["widget parts"]})
+        t = s["screen"]["ticket"]
+        b2b.scan(s, t)
+        with self.assertRaises(provider.Stop):
+            b2b.resolve(s, t, "suggested")
+        t = s["screen"]["ticket"]
+        with self.assertRaises(provider.Stop):
+            b2b.resolve(s, t, "pick", [99])
+        with self.assertRaises(provider.Stop):
+            b2b.resolve(s, t, "pick", [1, 2, 3, 4])
+        self.assertEqual(len(list(reports.rows(s, "ideas"))), 4)
+        b2b.resolve(s, t, "pick", [1])
+        self.assertEqual(json.dumps(s["bills"]), saved)
+        self.assertEqual(
+            [row[0] for _, row in reports.rows(s, "ideas")],
+            ["widget parts", "what is widget", "widget salary"],
+        )
+        with self.assertRaises(provider.Stop):
+            flow.prepare(s, {"terms": ["widget jobs"]})
+        with self.assertRaises(provider.Stop):
+            b2b.resolve(s, t, "keep")
+        self.assertEqual(self.api.paid, 1)
+        s["b2b"] = "on"
+        flow.prepare(s, {"terms": ["widget salary", "widget parts"]})
+        self.approve(s["plan"]["ticket"])
+        self.assertEqual(s["screen"]["phase"], "review")
+        self.assertEqual(s["screen"]["items"][0]["level"], b2b.REVIEW)
+        b2b.resolve(s, s["screen"]["ticket"], "pick", [1])
+        with self.assertRaises(provider.Stop):
+            flow.prepare(s, {"limits": {"widget salary": 10}})
+        self.assertEqual(self.api.paid, 1)
+
+    def test_b2b_sites_reprice(self):
+        s = self.s
+        self.runstep({"limit": 2})
+        self.runstep({"terms": ["widget parts"]})
+        self.runstep({"limits": {}})
+        self.runstep({"terms": ["widget parts"], "limit": 2})
+        s["bills"][-1]["data"].append(
+            ["2", "other.example", "https://other.example/page"]
+        )
+        flow.prepare(
+            s,
+            {
+                "sites": ["mill.example", "other.example"],
+                "overview": False,
+                "competitors": 0,
+            },
+        )
+        self.approve(s["plan"]["ticket"])
+        b2b.scan(s, s["screen"]["ticket"])
+        b2b.resolve(s, s["screen"]["ticket"], "pick", [2])
+        flow.prepare(s, {"limit": 20})
+        self.assertEqual(s["plan"]["max"], 200)
+        self.assertEqual(flow.jobs(s, {"limit": 20}), [("rank", "mill.example", 20)])
+
+    def test_b2b_export_and_site_filter(self):
+        s = self.s
+        self.runstep({"limit": 2})
+        self.runstep({"terms": ["widget parts"]})
+        self.runstep({"limits": {}})
+        self.runstep({"terms": ["widget parts"], "limit": 2})
+        s["bills"][-1]["data"].append(["2", "youtube.com", "https://youtube.com/watch"])
+        b2b.open_gate(s, 4)
+        b2b.scan(s, s["screen"]["ticket"])
+        yt = next(x["id"] for x in s["screen"]["items"] if x["value"] == "youtube.com")
+        b2b.resolve(s, s["screen"]["ticket"], "pick", [yt])
+        self.assertNotIn("youtube.com", reports.domains(s))
+        self.runstep({"sites": ["mill.example"], "overview": False, "competitors": 0})
+        self.runstep({"limit": 3})
+        self.runstep({"limit": 3})
+        for bill in s["bills"]:
+            if bill["job"][0] in ("ideas", "rank", "pages"):
+                copy = list(bill["data"][0])
+                copy[0] = (
+                    "https://mill.example/careers"
+                    if bill["job"][0] == "pages"
+                    else "widget jobs"
+                )
+                bill["data"].append(copy)
+        b2b.open_gate(s, 8)
+        b2b.scan(s, s["screen"]["ticket"])
+        with self.assertRaises(provider.Stop):
+            flow.prepare(s, {})
+        b2b.resolve(s, s["screen"]["ticket"], "suggested")
+        self.runstep({})
+        dest = self.path / "网站架构资料"
+        files = list(dest.rglob("*.csv"))
+        self.assertEqual(len(files), 4)
+        for f in files:
+            text = f.read_text()
+            for word in ("widget jobs", "youtube.com", "/careers"):
+                self.assertNotIn(word, text)
+        self.assertIn("widget jobs", json.dumps(s["bills"]))
+        self.assertEqual(len(s["excluded"]), 3)
 
     def test_scope(self):
         s = self.s

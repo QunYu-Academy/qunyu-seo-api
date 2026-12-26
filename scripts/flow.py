@@ -1,6 +1,7 @@
 import argparse, asyncio, datetime, json, os, re, secrets, sys, tempfile, contextlib
 from pathlib import Path
 import provider as api
+import b2b
 from provider import check, Stop, SPECS
 from reports import rows, domains, parse, export, preview, dashboard, NAMES
 
@@ -58,6 +59,7 @@ def terms(a, source):
 
 
 def jobs(s, config):
+    check(not s.get("screen"), "请先完成本步 B2B 筛选确认。")
     i = s["step"]
     check(1 <= i <= 8, "任务已交付。")
     keys = [
@@ -86,8 +88,7 @@ def jobs(s, config):
     if i == 3:
         limits = config["limits"]
         check(
-            type(limits) == dict
-            and set(limits) <= set(s["steps"][1]["input"]["terms"]),
+            type(limits) == dict and set(limits) <= set(b2b.seed_terms(s)),
             "只可对第 2 步确认的词拓展。",
         )
         return [("ideas", t, positive(n)) for t, n in limits.items()]
@@ -113,7 +114,7 @@ def jobs(s, config):
     if i in (6, 7):
         return [
             ("rank" if i == 6 else "pages", t, positive(config["limit"]))
-            for t in s["steps"][4]["input"]["sites"]
+            for t in b2b.chosen(s)
         ]
     return []
 
@@ -202,6 +203,8 @@ def summary(s):
     return {
         **estimate,
         "状态": msg,
+        "已确认剔除总数": len(s.get("excluded", {})),
+        **b2b.status(s),
         "对应扣费步骤": last,
         "本步实扣": f"{fee} 已知，另有待核" if s.get("pending") else fee,
         "累计实扣": f"{spent(s)} 已知，另有待核" if s.get("pending") else spent(s),
@@ -220,6 +223,19 @@ def summary(s):
 def show(s, root):
     info = summary(s)
     dashboard(s, root, info)
+    if s.get("screen_log"):
+        entry = s["screen_log"][-1]
+        info["最近筛选决定"] = {
+            "步骤": entry["at"],
+            "操作": entry["action"],
+            "已剔除": len(entry["removed"]),
+            "本次清单未勾选": (
+                entry["total"] - len(entry["removed"])
+                if entry["action"] != "skip"
+                else "已跳过"
+            ),
+            "本地扣费": 0,
+        }
     if s.get("plan") and not s.get("pending") and not s.get("hold"):
         info["等待单步确认"] = s["plan"]
     emit(info)
@@ -318,6 +334,8 @@ async def execute(s, root, save, ticket):
     s["steps"].append(p)
     s["plan"] = None
     s["step"] += 1
+    if i < 8:
+        b2b.open_gate(s, i)
     save()
     preview(s, root)
 
@@ -326,7 +344,16 @@ def main():
     os.umask(0o077)
     ap = argparse.ArgumentParser()
     subs = ap.add_subparsers(dest="action", required=True)
-    for action in ("key", "check", "init", "plan", "approve", "status", "cancel"):
+    for action in (
+        "key",
+        "check",
+        "init",
+        "plan",
+        "approve",
+        "status",
+        "cancel",
+        "screen",
+    ):
         cmd = subs.add_parser(action)
         if action in ("key", "check"):
             continue
@@ -336,6 +363,14 @@ def main():
             cmd.add_argument("--db", default="us")
             cmd.add_argument("--budget", type=int, required=True)
             cmd.add_argument("--balance", type=int)
+            cmd.add_argument("--b2b", choices=("ask", "on"), default="ask")
+            cmd.add_argument("--rules", type=Path)
+        if action == "screen":
+            cmd.add_argument("ticket")
+            cmd.add_argument(
+                "decision", choices=["run", "skip", "keep", "suggested", "pick"]
+            )
+            cmd.add_argument("ids", nargs="*", type=int)
         if action == "plan":
             cmd.add_argument("file", type=Path)
         if action == "approve":
@@ -363,11 +398,15 @@ def main():
             and (args.balance is None or args.balance >= 0),
             "请核对初始词、市场、预算和余额。",
         )
+        rules = b2b.validate_rules(read(args.rules) if args.rules else {})
+        check(key not in json.dumps(rules, ensure_ascii=False), "请勿把密钥写入规则。")
         root.mkdir(mode=0o700, parents=True, exist_ok=False)
         write(
             path,
             dict(
                 seed=seed,
+                b2b=args.b2b,
+                rules=rules,
                 db=args.db,
                 identity=identity,
                 budget=args.budget,
@@ -388,7 +427,15 @@ def main():
             write(path, s)
 
         try:
-            if args.action == "plan":
+            if args.action == "screen":
+                if args.decision == "run":
+                    check(not args.ids, "分析阶段不接受删除编号。")
+                    b2b.scan(s, args.ticket)
+                else:
+                    b2b.resolve(s, args.ticket, args.decision, args.ids)
+                save()
+                preview(s, root)
+            elif args.action == "plan":
                 check(not s.get("pending") and not s.get("hold"), "请先核账。")
                 s["plan"] = None
                 s.pop("over_limit", None)

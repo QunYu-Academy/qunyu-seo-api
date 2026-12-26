@@ -13,3 +13,4 @@
 !/agents/openai.yaml
 !/tests/
 !/tests/test_flow.py
+!/scripts/b2b.py

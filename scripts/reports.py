@@ -2,6 +2,7 @@ import csv, io, re, json, html, collections, tempfile, os
 from pathlib import Path
 from urllib.parse import urlsplit
 from provider import SPECS, check
+import b2b
 
 DIRS = [
     "01 产品种子词拓词表",
@@ -31,7 +32,8 @@ def rows(s, kind, site=None, step=None):
             and (step is None or r["step"] == step)
         ):
             for row in r.get("data", []):
-                yield target, row
+                if not b2b.excluded(s, k, target, row):
+                    yield target, row
 
 
 def domains(s):
@@ -108,6 +110,17 @@ def intent(s):
 
 def preview(s, root):
     p = root / "复核"
+    if s.get("screen_log"):
+        table(
+            p / "已确认剔除.csv",
+            ["步骤", "类别", "对象", "理由", "来源"],
+            (
+                [e["at"], v["kind"], v["value"], v["reason"], v["source"]]
+                for e in s["screen_log"]
+                for v in e["removed"]
+            ),
+        )
+
     for n in (1, 3):
         if s["step"] > n:
             table(
@@ -159,7 +172,10 @@ def export(s, root):
         row = grouped.setdefault(
             kw.casefold(), [kw, v, kd, cpc, intent(it), comp, num, []]
         )
-        if term not in row[-1]:
+        if (
+            b2b.marker(b2b.WORD, term) not in s.get("excluded", {})
+            and term not in row[-1]
+        ):
             row[-1].append(term)
     label = "美国" if s["db"] == "us" else s["db"].upper()
     name = re.sub(r"[^\w -]", "_", s["seed"])[:48] + label + "关键词.csv"
@@ -168,7 +184,7 @@ def export(s, root):
         ["Keyword", "Volume", "KD", "CPC", "Intent", "Competition", "Results", "Seed"],
         (r[:-1] + [" | ".join(r[-1])] for r in grouped.values()),
     )
-    chosen = s["steps"][4]["input"]["sites"]
+    chosen = b2b.chosen(s)
     traffic = {t: [v[2], v[1]] for t, v in rows(s, "overview")}
     tops = {t: v[0] for t, v in rows(s, "top")}
     extra = collections.defaultdict(list)
@@ -278,6 +294,17 @@ def export(s, root):
 
 def dashboard(s, root, summary):
     esc = lambda v: html.escape(str(v))
+    review = ""
+    if "完整复核表" in summary:
+        review = (
+            '<p><a href="'
+            + esc(summary["完整复核表"])
+            + '">查看 B2B 筛选清单与理由</a>　'
+            + esc(" · ".join(f"{k} {v}" for k, v in summary["筛选统计"].items()))
+            + "</p>"
+        )
+        b2b.render(s, root, summary)
+
     labels = {
         "余额": "最近已知账户余额",
         "任务预算剩余": "任务预算剩余",
@@ -362,6 +389,7 @@ def dashboard(s, root, summary):
             else ""
         )
         + "<small>单位为 Semrush API units。点击展开每步参数与逐笔回执。仅供查看，请在对话中确认下一步。</small>"
+        + review
         + details
         + "</html>",
         encoding="utf8",
